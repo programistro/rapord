@@ -1,0 +1,169 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Rapord\Core\Config;
+use Rapord\Core\Database;
+use Rapord\Rag\Library;
+
+$root = dirname(__DIR__);
+require $root . '/vendor/autoload.php';
+
+$config = Config::fromEnvironment($root, getenv('RAPORD_ENV') ?: null, []);
+date_default_timezone_set($config->get('APP_TIMEZONE', 'UTC'));
+
+$command = $argv[1] ?? 'help';
+$arguments = array_slice($argv, 2);
+
+$database = static fn (): Database => Database::fromUrl((string) $config->get('DATABASE_URL'));
+
+switch ($command) {
+    case 'migrate':
+        $database()->migrate($root . '/db/migrations');
+        echo "migrations applied\n";
+        break;
+
+    case 'admin:hash':
+        $password = $arguments[0] ?? (getenv('APP_ADMIN_PASSWORD') ?: null);
+        if (!is_string($password) || strlen($password) < 6) {
+            fwrite(STDERR, "usage: bin/console admin:hash '<password>'  (min 6 chars)\n");
+            exit(2);
+        }
+        echo password_hash($password, PASSWORD_ARGON2ID) . "\n";
+        break;
+
+    case 'admin:bootstrap':
+        $db = $database();
+        $db->migrate($root . '/db/migrations');
+        $hash = (string) ($config->get('ADMIN_PASSWORD_HASH') ?? '');
+        if ($hash === '') {
+            fwrite(STDERR, "ADMIN_PASSWORD_HASH is empty; run bin/console admin:hash first\n");
+            exit(2);
+        }
+        $existing = $db->value('SELECT id FROM admins LIMIT 1');
+        if ($existing === null) {
+            $db->execute('INSERT INTO admins (password_hash) VALUES (:hash)', ['hash' => $hash]);
+            echo "admin account created\n";
+        } else {
+            $db->execute('UPDATE admins SET password_hash = :hash, updated_at = now() WHERE id = :id', ['hash' => $hash, 'id' => $existing]);
+            echo "admin password updated\n";
+        }
+        break;
+
+    case 'admin:reset-password':
+        $password = $arguments[0] ?? (getenv('APP_ADMIN_PASSWORD') ?: null);
+        if (!is_string($password) || strlen($password) < 6) {
+            fwrite(STDERR, "usage: bin/console admin:reset-password '<password>'\n");
+            exit(2);
+        }
+        $db = $database();
+        $hash = password_hash($password, PASSWORD_ARGON2ID);
+        $id = $db->value('SELECT id FROM admins LIMIT 1');
+        if ($id === null) {
+            $db->execute('INSERT INTO admins (password_hash) VALUES (:hash)', ['hash' => $hash]);
+        } else {
+            $db->execute('UPDATE admins SET password_hash = :hash, updated_at = now() WHERE id = :id', ['hash' => $hash, 'id' => $id]);
+        }
+        echo "password updated\n";
+        break;
+
+    case 'link:create':
+        $library = new Library($database());
+        $link = $library->createLink($arguments[0] ?? 'Чат ' . date('d.m.Y H:i'));
+        echo rtrim((string) $config->get('APP_URL'), '/') . '/chat/' . $link->token . "\n";
+        break;
+
+    case 'link:revoke':
+        $token = $arguments[0] ?? '';
+        $link = (new Library($database()))->findLink($token);
+        if ($link === null) {
+            fwrite(STDERR, "link not found\n");
+            exit(1);
+        }
+        (new Library($database()))->revokeLink($link->id);
+        echo "revoked\n";
+        break;
+
+    case 'link:list':
+        foreach ((new Library($database()))->links() as $link) {
+            printf("%s  %-40s  %s  messages=%d documents=%d\n", $link->is_active ? 'active  ' : 'disabled', $link->label, $link->token, $link->message_count, $link->document_count);
+        }
+        break;
+
+    case 'queue:stats':
+        $rows = $database()->execute('SELECT status, count(*) AS total FROM jobs GROUP BY status')->fetchAll(\PDO::FETCH_ASSOC);
+        foreach ($rows as $row) {
+            printf("%-10s %d\n", $row['status'], $row['total']);
+        }
+        break;
+
+    case 'documents:list':
+        foreach ((new Library($database()))->documents() as $document) {
+            printf("%-10s %-3d чанков  %-50s %s\n", $document->status, $document->chunk_count, mb_substr($document->original_name, 0, 50), $document->error ?? '');
+        }
+        break;
+
+    case 'documents:retry':
+        $id = $arguments[0] ?? '';
+        $db = $database();
+        $statement = $db->execute("UPDATE documents SET status = 'pending', error = NULL WHERE id = :id AND status IN ('failed', 'pending')", ['id' => $id]);
+        if ($statement->rowCount() === 0) {
+            fwrite(STDERR, "nothing to retry\n");
+            exit(1);
+        }
+        (new \Rapord\Rag\Jobs($db))->push('ingest_document', ['document_id' => $id]);
+        echo "queued\n";
+        break;
+
+    case 'documents:reindex':
+        // Use after changing extraction, chunking or the embedding model: old vectors stay
+        // comparable only if they were produced by the same model/text pipeline.
+        $db = $database();
+        $library = new Library($db);
+        $jobs = new \Rapord\Rag\Jobs($db);
+        $targets = $arguments === [] ? $library->readyDocuments() : array_values(array_filter(
+            array_map(static fn (string $id): ?\Rapord\Rag\Document => $library->findDocument($id), $arguments),
+            static fn (?\Rapord\Rag\Document $document): bool => $document !== null && $document->isReady(),
+        ));
+        foreach ($targets as $document) {
+            $db->execute("UPDATE documents SET status = 'pending', error = NULL WHERE id = :id", ['id' => $document->id]);
+            $jobs->push('ingest_document', ['document_id' => $document->id]);
+            echo "queued {$document->original_name}\n";
+        }
+        echo count($targets) . " document(s) queued\n";
+        break;
+
+    case 'storage:prepare':
+        (new \Rapord\Rag\Storage((string) $config->get('STORAGE_PATH')))->prepare();
+        echo "storage prepared\n";
+        break;
+
+    case 'health':
+        $db = $database();
+        echo 'database: ok (' . $config->get('DATABASE_URL') . ")\n";
+        echo 'documents: ' . (new Library($db))->readyDocumentCount() . "\n";
+        echo 'chunks: ' . (new Library($db))->librarySize() . "\n";
+        echo 'llm: ' . $config->get('LLM_MODEL') . "\n";
+        echo 'ml: ' . $config->get('ML_URL') . "\n";
+        break;
+
+    default:
+        echo <<<TXT
+        rapord console
+
+          migrate                      apply db/migrations
+          admin:hash '<password>'      print Argon2id hash for ADMIN_PASSWORD_HASH
+          admin:bootstrap              create/update the single admin from ADMIN_PASSWORD_HASH
+          admin:reset-password '<pw>'  set a new admin password
+          link:create ['label']        create a chat link and print its URL
+          link:list                    list chat links
+          link:revoke <token>          revoke a chat link
+          documents:list               list documents with status
+          documents:retry <id>         requeue a failed document
+          documents:reindex [id ...]   requeue ready docs (or all) after an ML change
+          queue:stats                  job counts
+          health                       quick connectivity check
+
+        TXT;
+}

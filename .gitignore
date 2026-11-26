@@ -1,0 +1,5 @@
+storage/uploads/*
+!storage/uploads/.gitkeep
+var/
+ml/.image-stamp
+.env
