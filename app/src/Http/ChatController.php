@@ -11,7 +11,7 @@ use Rapord\Rag\ChatLink;
 use Rapord\Rag\Library;
 use Rapord\Rag\LlmException;
 
-final class ChatController
+final class ChatController extends Controller
 {
     public function __construct(
         private readonly Library $library,
@@ -75,6 +75,11 @@ final class ChatController
         try {
             $result = $this->answerer->answer($link->id, $question);
         } catch (LlmException $exception) {
+            error_log(sprintf('[ask] llm error: %s %s', $exception->getMessage(), json_encode($exception->diagnostics, JSON_UNESCAPED_UNICODE)));
+            if ($exception->diagnostics !== []) {
+                return $this->llmFailure($exception, ['message' => $userMessage->toArray()]);
+            }
+
             return Response::json([
                 'message' => $userMessage->toArray(),
                 'error' => $exception->getMessage(),

@@ -56,6 +56,8 @@ final class Config
             'LLM_API_KEY' => '',
             'LLM_TIMEOUT' => '90',
             'LLM_MAX_TOKENS' => '1200',
+            'LLM_MAX_TOKENS_CAP' => '1200',
+            'LLM_REASONING' => 'false',
             'RAG_TOP_K' => '8',
             'RAG_MIN_SCORE' => '0.20',
             'RAG_GROUNDING_CHECK' => 'true',
@@ -63,6 +65,9 @@ final class Config
             'UPLOAD_MAX_MB' => '100',
             'LINK_QUESTIONS_PER_DAY' => '150',
             'QUEUE_LOG' => '',
+            'WS_PORT' => '8090',
+            'WS_PUBLIC_URL' => '',
+            'WS_SECRET' => '',
         ];
 
         foreach ($defaults as $key => $value) {

@@ -147,4 +147,21 @@ final class Request
     {
         return strtolower($this->header('x-forwarded-proto') ?? '') === 'https' || $this->header('https') === 'on';
     }
+
+    /**
+     * Public base URL derived from the incoming request, so links work on any host
+     * (localhost, a LAN IP or a real domain) without editing APP_URL in the code.
+     */
+    public function baseUrl(): string
+    {
+        $host = $this->header('x-forwarded-host') ?? $this->header('host') ?? '';
+        $host = trim(explode(',', $host)[0]);
+        if ($host === '' || !preg_match('/^[A-Za-z0-9.\-]+(:[0-9]+)?$/', $host)) {
+            return '';
+        }
+        $proto = strtolower(trim(explode(',', $this->header('x-forwarded-proto') ?? '')[0]));
+        $scheme = $proto === 'https' || $this->isSecure() ? 'https' : 'http';
+
+        return $scheme . '://' . $host;
+    }
 }

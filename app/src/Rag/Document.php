@@ -58,6 +58,7 @@ final class Document extends Model
             'mime_type' => $this->mime_type,
             'extension' => $this->extension,
             'size_bytes' => $this->size_bytes,
+            'size_human' => \Rapord\Core\Support::formatBytes($this->size_bytes),
             'status' => $this->status,
             'status_label' => $this->statusLabel(),
             'error' => $this->error,

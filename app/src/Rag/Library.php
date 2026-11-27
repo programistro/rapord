@@ -111,6 +111,11 @@ final class Library
         return is_string($id) ? $id : null;
     }
 
+    public function adminExists(string $id): bool
+    {
+        return $this->db->value('SELECT 1 FROM admins WHERE id = :id', ['id' => $id]) !== null;
+    }
+
     public function revokeLink(string $id): void
     {
         $this->db->execute(

@@ -5,10 +5,12 @@
 /** @var list<\Rapord\Rag\Document> $ready_documents */
 /** @var array<string, int> $jobs */
 /** @var array<string, mixed> $ml */
+/** @var array<string, mixed> $llm */
 /** @var int $chunks */
 /** @var int $ready_count */
 /** @var string $app_url */
 /** @var string|null $new_token */
+/** @var string $ws_url */
 use Rapord\Core\Support;
 
 ob_start();
@@ -17,9 +19,9 @@ ob_start();
     <section class="card highlight">
         <h2>Новая ссылка на чат</h2>
         <p>Отправьте её человеку, который будет задавать вопросы (пересылка даёт доступ).</p>
-        <div class="copy-row">
-            <input type="text" value="<?= Support::html($new_token) ?>" readonly onclick="this.select()">
-            <button type="button" class="secondary" onclick="navigator.clipboard.writeText(this.previousElementSibling.value).catch(()=>{}); this.textContent='Скопировано';">Скопировать</button>
+        <div class="copy-row" data-copy>
+            <input type="text" value="<?= Support::html($new_token) ?>" readonly data-copy-input onclick="this.select()">
+            <button type="button" class="secondary" data-copy-button>Скопировать</button>
         </div>
     </section>
 <?php endif; ?>
@@ -27,13 +29,13 @@ ob_start();
 <section class="grid">
     <article class="card stat">
         <h3>Документов в базе</h3>
-        <p class="big"><?= $ready_count ?></p>
-        <p class="muted"><?= $chunks ?> фрагментов с векторами</p>
+        <p class="big" data-stat="ready-count"><?= $ready_count ?></p>
+        <p class="muted"><span data-stat="chunks"><?= $chunks ?></span> фрагментов с векторами</p>
     </article>
     <article class="card stat">
         <h3>Очередь обработки</h3>
-        <p class="big"><?= (int) ($jobs['pending'] ?? 0) ?></p>
-        <p class="muted">в работе: <?= (int) ($jobs['reserved'] ?? 0) ?> · с ошибкой: <?= (int) ($jobs['failed'] ?? 0) ?></p>
+        <p class="big" data-stat="jobs-pending"><?= (int) ($jobs['pending'] ?? 0) ?></p>
+        <p class="muted">в работе: <span data-stat="jobs-reserved"><?= (int) ($jobs['reserved'] ?? 0) ?></span> · с ошибкой: <span data-stat="jobs-failed"><?= (int) ($jobs['failed'] ?? 0) ?></span></p>
     </article>
     <article class="card stat <?= ($ml['status'] ?? '') === 'ok' ? 'ok' : 'warn' ?>">
         <h3>Сервис эмбеддингов</h3>
@@ -46,15 +48,19 @@ ob_start();
             <?php endif; ?>
         </p>
     </article>
+    <article class="card stat <?= ($llm['status'] ?? '') === 'ok' ? 'ok' : 'warn' ?>">
+        <h3>Модель для ответов</h3>
+        <p class="big"><?= ($llm['status'] ?? '') === 'ok' ? 'ключ есть' : 'ошибка' ?></p>
+        <p class="muted"><?= Support::html((string) ($llm['model'] ?? '')) ?></p>
+        <p class="muted small"><?= Support::html((string) ($llm['detail'] ?? '')) ?></p>
+    </article>
 </section>
 
 <section class="card" id="create-chat">
     <h2>Создать чат</h2>
     <p class="muted">Чат ответит только по документам, которые вы отметите. Остальная база ему не видна.</p>
-    <?php if ($ready_documents === []): ?>
-        <p class="muted">Нет готовых документов. Сначала загрузите файл в «Базу знаний» ниже и дождитесь статуса «В базе знаний».</p>
-    <?php else: ?>
-    <form method="post" action="/admin/links" class="stack">
+    <p class="muted" data-picker-empty<?= $ready_documents === [] ? '' : ' hidden' ?>>Нет готовых документов. Сначала загрузите файл в «Базу знаний» ниже и дождитесь статуса «В базе знаний».</p>
+    <form method="post" action="/admin/links" class="stack" data-create-form<?= $ready_documents === [] ? ' hidden' : '' ?>>
         <input type="hidden" name="_token" value="<?= Support::html($csrf) ?>">
         <label>Название чата
             <input type="text" name="label" placeholder="Например: отдел продаж, Иванов" maxlength="120">
@@ -67,7 +73,7 @@ ob_start();
             </div>
             <div class="picker-list" data-picker="new">
                 <?php foreach ($ready_documents as $document): ?>
-                    <label class="picker-item">
+                    <label class="picker-item" data-picker-item="<?= Support::html($document->id) ?>">
                         <input type="checkbox" name="document_ids[]" value="<?= Support::html($document->id) ?>">
                         <span class="doc-name"><?= Support::html($document->original_name) ?></span>
                         <span class="muted small"><?= $document->chunk_count ?> фрагм.</span>
@@ -77,7 +83,6 @@ ob_start();
         </fieldset>
         <button type="submit" class="primary">Создать ссылку</button>
     </form>
-    <?php endif; ?>
 </section>
 
 <section class="card">
@@ -147,44 +152,43 @@ ob_start();
         <button type="submit" class="primary">Загрузить PDF / DOCX</button>
     </form>
     <p class="muted small">Лимит размера файла: из <code>UPLOAD_MAX_MB</code> в <code>.env</code>.</p>
-    <?php if ($documents === []): ?>
-        <p class="muted">Файлы ещё не загружали.</p>
-    <?php else: ?>
-        <table class="table">
-            <thead><tr><th>Файл</th><th>Статус</th><th>Фрагменты</th><th>Стр.</th><th>Размер</th><th>В чатах</th><th>Загружен</th><th></th></tr></thead>
-            <tbody>
-            <?php foreach ($documents as $document): ?>
-                <tr>
-                    <td>
-                        <?= Support::html($document->original_name) ?>
-                        <?php if ($document->ocr_used): ?><span class="badge">OCR</span><?php endif; ?>
-                        <?php if ($document->error !== null && $document->error !== ''): ?>
-                            <div class="error-text"><?= Support::html($document->error) ?></div>
-                        <?php endif; ?>
-                    </td>
-                    <td><span class="status status-<?= Support::html($document->status) ?>"><?= Support::html($document->statusLabel()) ?></span></td>
-                    <td><?= $document->chunk_count ?></td>
-                    <td><?= $document->pages ?? '—' ?></td>
-                    <td><?= Support::html(Support::formatBytes($document->size_bytes)) ?></td>
-                    <td><?= (int) $document->link_count ?></td>
-                    <td><?= Support::html($document->created_at) ?></td>
-                    <td class="actions">
-                        <?php if (in_array($document->status, ['failed', 'pending'], true)): ?>
-                            <form method="post" action="/admin/documents/<?= Support::html($document->id) ?>/retry" class="inline">
-                                <input type="hidden" name="_token" value="<?= Support::html($csrf) ?>">
-                                <button class="link-button" type="submit">повторить</button>
-                            </form>
-                        <?php endif; ?>
-                        <form method="post" action="/admin/documents/<?= Support::html($document->id) ?>/delete" class="inline" onsubmit="return confirm('Удалить документ из базы знаний?');">
-                            <input type="hidden" name="_token" value="<?= Support::html($csrf) ?>">
-                            <button class="link-button danger" type="submit">удалить</button>
-                        </form>
-                    </td>
-                </tr>
-            <?php endforeach; ?>
-            </tbody>
-        </table>
-    <?php endif; ?>
+    <p class="muted small" data-live-status hidden></p>
+    <div class="doc-search">
+        <input type="search" placeholder="Поиск по документам…" data-doc-search autocomplete="off">
+        <span class="muted small" data-doc-search-count></span>
+    </div>
+    <p class="muted" data-docs-empty<?= $documents === [] ? '' : ' hidden' ?>>Файлы ещё не загружали.</p>
+    <table class="table" data-docs-table<?= $documents === [] ? ' hidden' : '' ?>>
+        <thead><tr><th>Файл</th><th>Статус</th><th>Фрагменты</th><th>Стр.</th><th>Размер</th><th>В чатах</th><th>Загружен</th><th></th></tr></thead>
+        <tbody data-docs-body>
+        <?php foreach ($documents as $document): ?>
+            <tr data-doc-id="<?= Support::html($document->id) ?>" data-doc-status="<?= Support::html($document->status) ?>" data-doc-name="<?= Support::html(mb_strtolower($document->original_name)) ?>">
+                <td>
+                    <span data-doc-name><?= Support::html($document->original_name) ?></span>
+                    <?php if ($document->ocr_used): ?><span class="badge">OCR</span><?php endif; ?>
+                    <div class="error-text" data-doc-error<?= ($document->error !== null && $document->error !== '') ? '' : ' hidden' ?>><?= Support::html((string) $document->error) ?></div>
+                </td>
+                <td><span class="status status-<?= Support::html($document->status) ?>" data-doc-status-label><?= Support::html($document->statusLabel()) ?></span></td>
+                <td data-doc-chunks><?= $document->chunk_count ?></td>
+                <td data-doc-pages><?= $document->pages ?? '—' ?></td>
+                <td data-doc-size><?= Support::html(Support::formatBytes($document->size_bytes)) ?></td>
+                <td data-doc-links><?= (int) $document->link_count ?></td>
+                <td data-doc-created><?= Support::html($document->created_at) ?></td>
+                <td class="actions">
+                    <form method="post" action="/admin/documents/<?= Support::html($document->id) ?>/retry" class="inline" data-doc-retry<?= in_array($document->status, ['failed', 'pending'], true) ? '' : ' hidden' ?>>
+                        <input type="hidden" name="_token" value="<?= Support::html($csrf) ?>">
+                        <button class="link-button" type="submit">повторить</button>
+                    </form>
+                    <form method="post" action="/admin/documents/<?= Support::html($document->id) ?>/delete" class="inline" data-ajax-delete onsubmit="return confirm('Удалить документ из базы знаний?');">
+                        <input type="hidden" name="_token" value="<?= Support::html($csrf) ?>">
+                        <button class="link-button danger" type="submit">удалить</button>
+                    </form>
+                </td>
+            </tr>
+        <?php endforeach; ?>
+        </tbody>
+    </table>
+    <script type="application/json" data-ws-config><?= json_encode(['url' => $ws_url, 'tokenUrl' => '/admin/ws-token'], JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?></script>
 </section>
 <?php
 $content = (string) ob_get_clean();

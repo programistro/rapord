@@ -66,6 +66,7 @@ final class App
             $config->int('LLM_MAX_TOKENS', 1200),
             (float) $config->get('LLM_TIMEOUT', '90'),
             $config->int('LLM_MAX_TOKENS_CAP', 1200),
+            $config->bool('LLM_REASONING', false),
         );
 
         $views = $config->rootPath() . '/resources/views';
@@ -83,6 +84,7 @@ final class App
             $library,
             $jobs,
             $ml,
+            $llmClient,
             $view,
             $session,
             $csrf,
@@ -90,6 +92,9 @@ final class App
             (string) $config->get('APP_URL'),
             $storage,
             new Uploads($storage, $config->int('UPLOAD_MAX_MB', 100) * 1024 * 1024),
+            (string) $config->get('WS_PUBLIC_URL', ''),
+            $config->int('WS_PORT', 0),
+            (string) $config->get('WS_SECRET', ''),
         );
         $chat = new ChatController(
             $library,
@@ -116,6 +121,7 @@ final class App
         $router->post('/admin/login', $admin->login(...));
         $router->post('/admin/logout', $admin->logout(...));
         $router->get('/admin', $admin->dashboard(...));
+        $router->get('/admin/ws-token', $admin->wsToken(...));
         $router->post('/admin/links', $admin->createLink(...));
         $router->post('/admin/links/{id}/revoke', $admin->revokeLink(...));
         $router->post('/admin/documents', $admin->uploadDocument(...));

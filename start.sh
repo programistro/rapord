@@ -16,6 +16,7 @@ ENV_FILE="$ROOT/.env"
 MODELS_DIR="${RAPORD_MODELS:-$ROOT/var/models}"
 WEB_PORT="${WEB_PORT:-8088}"
 ML_PORT="${ML_PORT:-7124}"
+WS_PORT="${WS_PORT:-8090}"
 PG_PORT="${PG_PORT:-5544}"
 
 log() { printf '\033[36m[rapord]\033[0m %s\n' "$*"; }
@@ -28,7 +29,7 @@ running() { [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null || echo
 
 stop_all() {
     log "останавливаю web, worker, ml"
-    docker rm -f rapord-web rapord-worker rapord-ml >/dev/null 2>&1 || true
+    docker rm -f rapord-web rapord-worker rapord-ml rapord-ws >/dev/null 2>&1 || true
 }
 
 ensure_db() {
@@ -68,6 +69,8 @@ ensure_env() {
         sed -i -E "s|^STORAGE_PATH=.*|STORAGE_PATH=/project/storage/uploads|" "$ENV_FILE"
         sed -i -E "s|^APP_URL=.*|APP_URL=http://localhost:$WEB_PORT|" "$ENV_FILE"
         sed -i -E "s|^ML_TASK_TOKEN=.*|ML_TASK_TOKEN=$(openssl rand -hex 16 2>/dev/null || echo devtoken)|" "$ENV_FILE"
+        sed -i -E "s|^WS_PORT=.*|WS_PORT=$WS_PORT|" "$ENV_FILE"
+        sed -i -E "s|^WS_SECRET=.*|WS_SECRET=$(openssl rand -hex 24 2>/dev/null || echo devwssecret)|" "$ENV_FILE"
     fi
     mkdir -p "$ROOT/storage/uploads" "$APP/var/sessions"
     chmod 775 "$ROOT/storage" "$ROOT/storage/uploads" 2>/dev/null || true
@@ -139,6 +142,24 @@ start_web() {
         -S "127.0.0.1:$WEB_PORT" -t public public/index.php >/dev/null
 }
 
+start_ws() {
+    local image
+    image="$(image_id rapord-ml:dev)"
+    running rapord-ws && [ "$(docker inspect -f '{{.Image}}' rapord-ws 2>/dev/null)" = "$image" ] && return
+    log "запускаю ws-сервис живых обновлений на ws://127.0.0.1:$WS_PORT/ws"
+    docker rm -f rapord-ws >/dev/null 2>&1 || true
+    docker run -d --name rapord-ws --network host \
+        -e RAPORD_ENV=/project/.env \
+        -e DATABASE_URL="postgres://rapord:rapord@127.0.0.1:$PG_PORT/rapord" \
+        -e WS_SECRET="$(grep -E '^WS_SECRET=' "$ENV_FILE" | head -1 | cut -d= -f2-)" \
+        -e WS_POLL_SECONDS=1.5 \
+        --health-cmd "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:$WS_PORT/healthz', timeout=3)\"" \
+        --health-interval 30s --health-timeout 5s --health-retries 3 \
+        -v "$ROOT":/project \
+        --entrypoint uvicorn \
+        rapord-ml:dev harrier_ml.ws_server:app --host 127.0.0.1 --port "$WS_PORT" >/dev/null
+}
+
 start_worker() {
     local image
     image="1000 90 98 955 956 983 985 986 988 989 995 998 1000image_id rapord-app:dev)"
@@ -173,10 +194,11 @@ case "${1:-up}" in
         ensure_images
         ensure_schema
         start_ml
+        start_ws
         start_web
         start_worker
         log "админка:  http://localhost:$WEB_PORT/admin/login"
-        log "здоровье: http://localhost:$WEB_PORT/healthz · ml: http://127.0.0.1:$ML_PORT/healthz"
+        log "здоровье: http://localhost:$WEB_PORT/healthz · ml: http://127.0.0.1:$ML_PORT/healthz · ws: ws://127.0.0.1:$WS_PORT/ws"
         log "логи:     docker logs -f rapord-web | rapord-worker | rapord-ml"
         ;;
     *)

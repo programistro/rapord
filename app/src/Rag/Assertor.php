@@ -22,7 +22,7 @@ final class Assertor
      */
     public function answers(string $question, array $fragments): bool
     {
-        $reply = $this->llm->complete($this->prompts->groundingCheck($question, $fragments), 16);
+        $reply = $this->llm->complete($this->prompts->groundingCheck($question, $fragments), 24);
 
         return $this->prompts->isGrounded($reply['content']);
     }

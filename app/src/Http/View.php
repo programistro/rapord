@@ -24,9 +24,21 @@ final class View
             return (string) ob_get_clean();
         })();
 
+        // connect-src must list the WebSocket origin explicitly; default-src 'self' would
+        // block the ws:// connection the admin panel opens for live updates.
+        $connectSrc = "'self'";
+        $wsUrl = $data['ws_url'] ?? '';
+        if (is_string($wsUrl) && $wsUrl !== '') {
+            $parts = parse_url($wsUrl);
+            if ($parts !== false && isset($parts['scheme'], $parts['host'])) {
+                $origin = $parts['scheme'] . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
+                $connectSrc .= ' ' . $origin;
+            }
+        }
+
         return (new Response($html))->header(
             'Content-Security-Policy',
-            "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src " . $connectSrc . "; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         );
     }
 

@@ -13,4 +13,9 @@ interface ChatClient
     public function complete(array $messages, ?int $maxTokens = null): array;
 
     public function model(): string;
+
+    /**
+     * @return array{status: 'ok'|'error', model: string, detail: string}
+     */
+    public function health(): array;
 }
