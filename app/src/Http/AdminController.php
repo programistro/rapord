@@ -10,7 +10,8 @@ use Rapord\Rag\ChatClient;
 use Rapord\Rag\Jobs;
 use Rapord\Rag\Library;
 use Rapord\Rag\DocumentAlreadyPresent;
-use Rapord\Rag\MlClient;
+use Rapord\Rag\EmbeddingClient;
+use Rapord\Rag\ExtractorClient;
 use Rapord\Rag\UploadException;
 use Rapord\Rag\Uploads;
 
@@ -19,7 +20,7 @@ final class AdminController extends Controller
     public function __construct(
         private readonly Library $library,
         private readonly Jobs $jobs,
-        private readonly MlClient $ml,
+        private readonly ExtractorClient $ml,
         private readonly ChatClient $llm,
         private readonly View $view,
         private readonly Session $session,
@@ -31,6 +32,9 @@ final class AdminController extends Controller
         private readonly string $wsPublicUrl = '',
         private readonly int $wsPort = 0,
         private readonly string $wsSecret = '',
+        private readonly ?EmbeddingClient $embeddings = null,
+        private readonly string $liveMode = 'ws',
+        private readonly int $snapshotIntervalMs = 5000,
     ) {
     }
 
@@ -90,6 +94,12 @@ final class AdminController extends Controller
         }
         $health = $this->ml->health();
         try {
+            $embeddings = $this->embeddings?->health() ?? ['status' => 'unknown', 'model' => '', 'detail' => 'клиент не настроен'];
+        } catch (\Throwable $exception) {
+            error_log('[admin-dashboard] embedding health: ' . $exception->getMessage());
+            $embeddings = ['status' => 'error', 'model' => '', 'detail' => 'нет соединения с embedding API'];
+        }
+        try {
             $llm = $this->llm->health();
         } catch (\Throwable $exception) {
             error_log('[admin-dashboard] llm health: ' . $exception->getMessage());
@@ -104,11 +114,14 @@ final class AdminController extends Controller
             'ready_documents' => $this->library->readyDocuments(),
             'jobs' => $this->jobs->stats(),
             'ml' => $health,
+            'embeddings' => $embeddings,
             'llm' => $llm,
             'chunks' => $this->library->librarySize(),
             'ready_count' => $this->library->readyDocumentCount(),
             'app_url' => $this->baseUrl($request),
-            'ws_url' => $this->wsUrl($request),
+            'ws_url' => $this->liveMode === 'poll' ? '' : $this->wsUrl($request),
+            'live_mode' => $this->liveMode,
+            'snapshot_interval_ms' => $this->snapshotIntervalMs,
             'flash' => $this->session->pullFlash('message'),
             'error' => $this->session->pullFlash('error'),
             'new_token' => $this->session->pullFlash('new_link'),
@@ -384,6 +397,39 @@ final class AdminController extends Controller
         return Response::json([
             'ticket' => $payload . '.' . $signature,
             'expires' => $expires,
+        ]);
+    }
+
+    /**
+     * Polling fallback for the admin dashboard (LIVE_MODE=poll).
+     *
+     * Returns the same snapshot shape the WebSocket service broadcasts, so the
+     * front-end applySnapshot() works unchanged. On alwaysdata Free a long-lived
+     * process is impossible (idle shutdown after 30 min, SIGKILL on SIGTERM), so
+     * the browser asks for a fresh snapshot every few seconds instead.
+     */
+    public function snapshot(Request $request): Response
+    {
+        if (!$this->isAuthenticated()) {
+            return Response::json(['error' => 'unauthorized'], 401);
+        }
+        $documents = [];
+        foreach ($this->library->documents(200) as $document) {
+            if ($document->status === 'deleted') {
+                continue;
+            }
+            $documents[] = $document->toArray();
+        }
+
+        return Response::json([
+            'type' => 'snapshot',
+            'documents' => $documents,
+            'stats' => [
+                'chunks' => $this->library->librarySize(),
+                'ready_count' => $this->library->readyDocumentCount(),
+            ],
+            'jobs' => $this->jobs->stats(),
+            'at' => time(),
         ]);
     }
 

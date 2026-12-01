@@ -243,7 +243,7 @@
         }
     });
 
-    /* ---------- live updates over WebSocket ---------- */
+    /* ---------- live updates: WebSocket (Docker/Plus) or polling (Free) ---------- */
     const configEl = document.querySelector('[data-ws-config]');
     const table = document.querySelector('[data-docs-table]');
     const body = document.querySelector('[data-docs-body]');
@@ -260,7 +260,11 @@
     } catch (e) {
         return;
     }
-    if (!wsConfig.url) {
+    const pollMode = wsConfig.mode === 'poll' || !wsConfig.url;
+    if (!pollMode && !wsConfig.url) {
+        return;
+    }
+    if (pollMode && !wsConfig.snapshotUrl) {
         return;
     }
 
@@ -380,6 +384,7 @@
 
     let socket = null;
     let reconnectTimer = null;
+    let pollTimer = null;
     let attempts = 0;
 
     const scheduleReconnect = () => {
@@ -391,11 +396,49 @@
         setLive('Обновления отключены, переподключение через ' + Math.round(delay / 1000) + ' с…');
         reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
-            connect();
+            connectWebSocket();
         }, delay);
     };
 
-    const connect = async () => {
+    /* ---------- polling (alwaysdata Free: no long-running processes) ---------- */
+    const pollOnce = async () => {
+        let response;
+        try {
+            response = await fetch(wsConfig.snapshotUrl, {
+                credentials: 'same-origin',
+                headers: { Accept: 'application/json' },
+                cache: 'no-store',
+            });
+        } catch (e) {
+            return false;
+        }
+        if (!response.ok) {
+            return false;
+        }
+        let data;
+        try {
+            data = await response.json();
+        } catch (e) {
+            return false;
+        }
+        if (data && data.type === 'snapshot') {
+            applySnapshot(data);
+        }
+        return true;
+    };
+
+    const startPolling = () => {
+        const interval = Math.max(1000, Number(wsConfig.intervalMs) || 5000);
+        const tick = async () => {
+            const ok = await pollOnce();
+            setLive(ok ? '' : 'Нет связи с сервером, повторяем…');
+            pollTimer = setTimeout(tick, ok ? interval : Math.min(15000, interval * 2));
+        };
+        tick();
+    };
+
+    /* ---------- WebSocket (Docker / alwaysdata Plus) ---------- */
+    const connectWebSocket = async () => {
         let ticket;
         try {
             const response = await fetch(wsConfig.tokenUrl || '/admin/ws-token', {
@@ -444,5 +487,16 @@
         });
     };
 
-    connect();
+    if (pollMode) {
+        startPolling();
+    } else {
+        connectWebSocket();
+    }
+
+    // Reload the whole page if the tab was suspended (hosts kill idle processes).
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && pollMode && !pollTimer) {
+            startPolling();
+        }
+    });
 })();

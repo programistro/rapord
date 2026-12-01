@@ -88,6 +88,10 @@ class HarrierEmbedder:
         )
 
     @property
+    def loaded(self) -> bool:
+        return self._session is not None
+
+    @property
     def providers(self) -> list[str]:
         return list(self._session.get_providers()) if self._session is not None else []
 

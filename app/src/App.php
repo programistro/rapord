@@ -7,6 +7,7 @@ namespace Rapord;
 use Rapord\Core\Config;
 use Rapord\Core\Csrf;
 use Rapord\Core\Database;
+use Rapord\Core\ServiceFactory;
 use Rapord\Core\Session;
 use Rapord\Http\AdminController;
 use Rapord\Http\ChatController;
@@ -16,10 +17,11 @@ use Rapord\Http\Router;
 use Rapord\Http\View;
 use Rapord\Rag\Answerer;
 use Rapord\Rag\ChatClient;
+use Rapord\Rag\EmbeddingClient;
+use Rapord\Rag\ExtractorClient;
 use Rapord\Rag\Ingestor;
 use Rapord\Rag\Jobs;
 use Rapord\Rag\Library;
-use Rapord\Rag\MlClient;
 use Rapord\Rag\OpenRouterClient;
 use Rapord\Rag\PromptBuilder;
 use Rapord\Rag\Uploads;
@@ -39,7 +41,8 @@ final class App
         public readonly Jobs $jobs,
         public readonly Library $library,
         public readonly Ingestor $ingestor,
-        public readonly MlClient $ml,
+        public readonly ExtractorClient $ml,
+        public readonly EmbeddingClient $embeddings,
     ) {
     }
 
@@ -47,18 +50,16 @@ final class App
         Config $config,
         ?Database $database = null,
         ?ChatClient $llm = null,
-        ?MlClient $ml = null,
+        ?ExtractorClient $ml = null,
         ?Session $session = null,
+        ?EmbeddingClient $embeddings = null,
     ): self {
         $db = $database ?? Database::fromUrl((string) $config->get('DATABASE_URL'));
         $library = new Library($db);
         $jobs = new Jobs($db);
         $storage = (string) $config->get('STORAGE_PATH');
-        $ml ??= new MlClient(
-            (string) $config->get('ML_URL'),
-            (string) $config->get('ML_TASK_TOKEN'),
-            (float) $config->get('ML_TIMEOUT', '180'),
-        );
+        $ml ??= ServiceFactory::extractor($config);
+        $embeddings ??= ServiceFactory::embeddings($config);
         $llmClient = $llm ?? new OpenRouterClient(
             (string) $config->get('LLM_URL'),
             (string) $config->get('LLM_API_KEY'),
@@ -95,12 +96,15 @@ final class App
             (string) $config->get('WS_PUBLIC_URL', ''),
             $config->int('WS_PORT', 0),
             (string) $config->get('WS_SECRET', ''),
+            $embeddings,
+            (string) $config->get('LIVE_MODE', 'ws'),
+            $config->int('SNAPSHOT_INTERVAL_MS', 5000),
         );
         $chat = new ChatController(
             $library,
             new Answerer(
                 $library,
-                $ml,
+                $embeddings,
                 $llmClient,
                 new PromptBuilder(),
                 $config->bool('RAG_GROUNDING_CHECK', true),
@@ -112,7 +116,7 @@ final class App
             $session,
             $config->int('LINK_QUESTIONS_PER_DAY', 150),
         );
-        $ingestor = new Ingestor($library, $ml, $storage);
+        $ingestor = new Ingestor($library, $ml, $embeddings, $storage);
 
         $router = new Router();
         $router->get('/', static fn (): Response => Response::redirect('/admin/login'));
@@ -122,6 +126,7 @@ final class App
         $router->post('/admin/logout', $admin->logout(...));
         $router->get('/admin', $admin->dashboard(...));
         $router->get('/admin/ws-token', $admin->wsToken(...));
+        $router->get('/admin/snapshot', $admin->snapshot(...));
         $router->post('/admin/links', $admin->createLink(...));
         $router->post('/admin/links/{id}/revoke', $admin->revokeLink(...));
         $router->post('/admin/documents', $admin->uploadDocument(...));
@@ -135,6 +140,6 @@ final class App
         $router->get('/chat/{token}', $chat->page(...));
         $router->post('/chat/{token}/ask', $chat->ask(...));
 
-        return new self($router, $admin, $chat, $jobs, $library, $ingestor, $ml);
+        return new self($router, $admin, $chat, $jobs, $library, $ingestor, $ml, $embeddings);
     }
 }

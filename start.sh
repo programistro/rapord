@@ -38,6 +38,7 @@ ensure_db() {
     docker rm -f rapord-pg >/dev/null 2>&1 || true
     docker run -d --name rapord-pg \
         -e POSTGRES_USER=rapord -e POSTGRES_PASSWORD=rapord -e POSTGRES_DB=rapord \
+        -v rapord-pg-data:/var/lib/postgresql/data \
         -p "$PG_PORT:5432" pgvector/pgvector:pg16 >/dev/null
     for _ in $(seq 1 60); do
         docker exec rapord-pg pg_isready -U rapord -d rapord >/dev/null 2>&1 && break
@@ -114,25 +115,25 @@ ensure_schema() {
 
 start_ml() {
     local image
-    image="1000 90 98 955 956 983 985 986 988 989 995 998 1000image_id rapord-ml:dev)"
-    running rapord-ml && [ "1000 90 98 955 956 983 985 986 988 989 995 998 1000docker inspect -f '{{.Image}}' rapord-ml 2>/dev/null)" = "" ] && return
-    log "запускаю ml-сервис (первый старт скачивает ~343 МБ модели в $MODELS_DIR)"
+    image="$(image_id rapord-ml:dev)"
+    running rapord-ml && [ "$(docker inspect -f '{{.Image}}' rapord-ml 2>/dev/null)" = "$image" ] && return
+    log "запускаю ml-сервис (только извлечение PDF/DOCX и OCR; эмбеддинги через API)"
     docker rm -f rapord-ml >/dev/null 2>&1 || true
     docker run -d --name rapord-ml --network host \
-        -e PRELOAD_ON_STARTUP=true \
+        -e PRELOAD_ON_STARTUP=false \
         -e MODEL_DIR=/models \
         -e MODEL_URL=https://models.curiosity.ai/harrier-oss-v1-270m-onnx/model_quantized.onnx \
         -e MODEL_DATA_URL=https://models.curiosity.ai/harrier-oss-v1-270m-onnx/model_quantized.onnx_data \
         -v "$MODELS_DIR":/models \
         --entrypoint uvicorn \
         rapord-ml:dev harrier_ml.main:app --host 127.0.0.1 --port "$ML_PORT" >/dev/null
-    log "модель грузится в фоне; статус: http://127.0.0.1:$ML_PORT/healthz"
+    log "извлечение текста готово; статус: http://127.0.0.1:$ML_PORT/healthz"
 }
 
 start_web() {
     local image
-    image="1000 90 98 955 956 983 985 986 988 989 995 998 1000image_id rapord-app:dev)"
-    running rapord-web && [ "1000 90 98 955 956 983 985 986 988 989 995 998 1000docker inspect -f '{{.Image}}' rapord-web 2>/dev/null)" = "" ] && return
+    image="$(image_id rapord-app:dev)"
+    running rapord-web && [ "$(docker inspect -f '{{.Image}}' rapord-web 2>/dev/null)" = "$image" ] && return
     log "запускаю web на http://localhost:$WEB_PORT"
     docker rm -f rapord-web >/dev/null 2>&1 || true
     docker run -d --name rapord-web --network host -e RAPORD_ENV=/project/.env \

@@ -127,6 +127,28 @@ final class Database
         return $this->pdo;
     }
 
+    /**
+     * Shared hosting (alwaysdata Free) may not allow CREATE EXTENSION vector.
+     *
+     * Detect it by the *column type*, not by pg_extension: support can enable the
+     * extension later, but an already-created `embedding text` column would then
+     * make CAST(... AS vector) fail. The column type is the single source of truth.
+     */
+    public function hasVectorColumn(): bool
+    {
+        try {
+            return $this->value(
+                "SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = current_schema()
+                    AND table_name = 'document_chunks'
+                    AND column_name = 'embedding'
+                    AND udt_name = 'vector'"
+            ) !== null;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
     public function migrate(string $directory): void
     {
         $this->execute("SELECT pg_advisory_lock(hashtext('rapord:migrate'))");

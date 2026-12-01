@@ -25,7 +25,9 @@ if (!is_file($root . '/vendor/autoload.php')) {
 }
 require $root . '/vendor/autoload.php';
 
-$config = Config::fromEnvironment($root, getenv('RAPORD_ENV') ?: null, $_SERVER);
+// Merge the process environment first: on shared hosting (alwaysdata) config is
+// set in the admin panel and may not appear in $_SERVER (variables_order=GPCS).
+$config = Config::fromEnvironment($root, getenv('RAPORD_ENV') ?: null, array_merge(getenv() ?: [], $_SERVER));
 date_default_timezone_set($config->get('APP_TIMEZONE', 'UTC'));
 
 $request = Request::fromGlobals();

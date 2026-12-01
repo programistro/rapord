@@ -1,0 +1,30 @@
+# alwaysdata Free: Apache/FastCGI front controller for app/public/index.php.
+# Point the alwaysdata site's root at the `app/public` directory.
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Serve real static files (CSS/JS/images) directly.
+    RewriteCond %{REQUEST_FILENAME} -f
+    RewriteRule ^ - [L]
+
+    # Everything else goes through the PHP front controller.
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteRule ^ index.php [L]
+</IfModule>
+
+# Never serve dotfiles or the vendor/ tree if the root is misconfigured.
+<FilesMatch "^\.">
+    Require all denied
+</FilesMatch>
+
+# FastCGI: PHP 8.3 is selected per-site in the alwaysdata admin panel.
+# AddHandler/SetHandler are NOT needed here; alwaysdata configures the PHP handler.
+
+# Keep uploads and .env out of the web root. STORAGE_PATH in .env must point to
+# /home/[account]/rapord/storage/uploads (outside app/public).
+
+# Uploads are small on the 256 MB Free plan; these must agree with php.ini limits
+# set in alwaysdata admin (PHP -> Configuration) and UPLOAD_MAX_MB in .env.
+# php_value upload_max_filesize 16M
+# php_value post_max_size 17M

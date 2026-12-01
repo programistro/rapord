@@ -16,8 +16,16 @@ use Rapord\Core\Database;
  */
 final class Library
 {
-    public function __construct(private readonly Database $db)
+    private bool $vectorAvailable;
+
+    public function __construct(private readonly Database $db, ?bool $vectorAvailable = null)
     {
+        $this->vectorAvailable = $vectorAvailable ?? $db->hasVectorColumn();
+    }
+
+    public function vectorAvailable(): bool
+    {
+        return $this->vectorAvailable;
     }
 
     public function findLink(string $token): ?ChatLink
@@ -335,14 +343,16 @@ final class Library
      */
     public function replaceChunks(string $documentId, array $chunks): void
     {
-        $this->db->transaction(function () use ($documentId, $chunks): void {
+        $vectorAvailable = $this->vectorAvailable;
+        $this->db->transaction(function () use ($documentId, $chunks, $vectorAvailable): void {
             $this->db->execute('DELETE FROM document_chunks WHERE document_id = :id', ['id' => $documentId]);
             foreach (array_chunk($chunks, 100) as $batch) {
                 $values = [];
                 $params = ['document_id' => $documentId];
                 foreach ($batch as $offset => $chunk) {
                     $key = 'c' . $offset;
-                    $values[] = sprintf('(:document_id, :%1$s_index, :%1$s_heading, :%1$s_page, :%1$s_content, CAST(:%1$s_embedding AS vector))', $key);
+                    $cast = $vectorAvailable ? 'CAST(:%1$s_embedding AS vector)' : ':%1$s_embedding';
+                    $values[] = sprintf('(:document_id, :%1$s_index, :%1$s_heading, :%1$s_page, :%1$s_content, ' . $cast . ')', $key);
                     $params[$key . '_index'] = $chunk['index'];
                     $params[$key . '_heading'] = $chunk['heading'];
                     $params[$key . '_page'] = $chunk['page'];
@@ -377,6 +387,9 @@ final class Library
      */
     public function search(array $embedding, int $limit, string $linkId): array
     {
+        if (!$this->vectorAvailable) {
+            return $this->searchBruteForce($embedding, $limit, $linkId);
+        }
         $sql = 'SELECT c.id, c.document_id, c.chunk_index, c.heading, c.page, c.content,
                        d.original_name,
                        1 - (c.embedding <=> CAST(:embedding AS vector)) AS score
@@ -395,19 +408,84 @@ final class Library
 
         $found = [];
         foreach ($this->db->execute($sql, $params)->fetchAll(\PDO::FETCH_ASSOC) as $row) {
-            $found[] = new FoundChunk(
-                (int) $row['id'],
-                (string) $row['document_id'],
-                (string) $row['original_name'],
-                (int) $row['chunk_index'],
-                (string) $row['heading'],
-                $row['page'] === null ? null : (int) $row['page'],
-                (string) $row['content'],
-                (float) $row['score'],
-            );
+            $found[] = $this->foundChunk($row);
         }
 
         return $found;
+    }
+
+    /**
+     * Exact cosine search used when the pgvector extension is unavailable (shared
+     * hosting without CREATE EXTENSION rights). Embeddings are stored as text in the
+     * same column, so no schema change is needed — only the CAST(:embedding AS vector)
+     * in replaceChunks() and this query are skipped.
+     *
+     * Small libraries only: O(number of chunks) per question, in PHP.
+     */
+    private function searchBruteForce(array $embedding, int $limit, string $linkId): array
+    {
+        $sql = 'SELECT c.id, c.document_id, c.chunk_index, c.heading, c.page, c.content,
+                       d.original_name, c.embedding::text AS embedding_text
+                FROM document_chunks c
+                JOIN documents d ON d.id = c.document_id
+                JOIN chat_link_documents s ON s.document_id = d.id AND s.chat_link_id = :link
+                WHERE d.status = \'ready\'';
+        $rows = $this->db->execute($sql, ['link' => $linkId])->fetchAll(\PDO::FETCH_ASSOC);
+        $norm = sqrt(array_sum(array_map(static fn (float $v): float => $v * $v, $embedding))) ?: 1.0;
+        $scored = [];
+        foreach ($rows as $row) {
+            $stored = self::parseVectorLiteral((string) ($row['embedding_text'] ?? ''));
+            if ($stored === []) {
+                continue;
+            }
+            $dot = 0.0;
+            $mag = 0.0;
+            foreach ($stored as $i => $value) {
+                $dot += $value * ($embedding[$i] ?? 0.0);
+                $mag += $value * $value;
+            }
+            $denom = (sqrt($mag) ?: 1.0) * $norm;
+            // Cosine similarity, not distance: Answerer filters on score >= RAG_MIN_SCORE
+            // and pgvector path returns 1 - distance, so the two must match.
+            $row['score'] = $denom > 0 ? $dot / $denom : 0.0;
+            $scored[] = $row;
+        }
+        usort($scored, static fn (array $a, array $b): int => $b['score'] <=> $a['score']);
+        $found = [];
+        foreach (array_slice($scored, 0, max(1, $limit)) as $row) {
+            $found[] = $this->foundChunk($row);
+        }
+
+        return $found;
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     */
+    private function foundChunk(array $row): FoundChunk
+    {
+        return new FoundChunk(
+            (int) $row['id'],
+            (string) $row['document_id'],
+            (string) $row['original_name'],
+            (int) $row['chunk_index'],
+            (string) $row['heading'],
+            $row['page'] === null ? null : (int) $row['page'],
+            (string) $row['content'],
+            (float) ($row['score'] ?? 0),
+        );
+    }
+
+    /**
+     * @return list<float>
+     */
+    public static function parseVectorLiteral(string $literal): array
+    {
+        $trimmed = trim($literal, "[] \t\n\r");
+        if ($trimmed === '') {
+            return [];
+        }
+        return array_map('floatval', explode(',', $trimmed));
     }
 
     /**

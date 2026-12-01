@@ -5,12 +5,18 @@ declare(strict_types=1);
 
 use Rapord\Core\Config;
 use Rapord\Core\Database;
+use Rapord\Core\ServiceFactory;
+use Rapord\Jobs\Worker;
+use Rapord\Rag\Ingestor;
+use Rapord\Rag\Jobs;
 use Rapord\Rag\Library;
+use Rapord\Rag\Storage;
 
 $root = dirname(__DIR__);
 require $root . '/vendor/autoload.php';
 
-$config = Config::fromEnvironment($root, getenv('RAPORD_ENV') ?: null, []);
+// Merge real process env (alwaysdata sets variables in the admin panel); .env wins.
+$config = Config::fromEnvironment($root, getenv('RAPORD_ENV') ?: null, getenv() ?: []);
 date_default_timezone_set($config->get('APP_TIMEZONE', 'UTC'));
 
 $command = $argv[1] ?? 'help';
@@ -18,8 +24,33 @@ $arguments = array_slice($argv, 2);
 
 $database = static fn (): Database => Database::fromUrl((string) $config->get('DATABASE_URL'));
 
+/**
+ * Idempotent schema bootstrap. On EXTRACTOR_MODE=local (alwaysdata Free) the
+ * standalone text-embedding schema is used; otherwise the normal migrations.
+ */
+$bootstrapSchema = static function (Database $db) use ($root, $config): void {
+    if ($config->get('EXTRACTOR_MODE') !== 'local') {
+        $db->migrate($root . '/db/migrations');
+        return;
+    }
+    $exists = $db->value(
+        "SELECT 1 FROM information_schema.tables
+          WHERE table_schema = current_schema() AND table_name = 'admins'"
+    );
+    if ($exists !== null) {
+        echo "alwaysdata schema already applied\n";
+        return;
+    }
+    $db->pdo()->exec((string) file_get_contents($root . '/db/alwaysdata_schema.sql'));
+    echo "alwaysdata schema applied (embeddings stored as text, PHP cosine search)\n";
+};
+
 switch ($command) {
     case 'migrate':
+        if ($config->get('EXTRACTOR_MODE') === 'local') {
+            fwrite(STDERR, "EXTRACTOR_MODE=local: use schema:bootstrap (text embeddings) instead of migrate\n");
+            exit(2);
+        }
         $database()->migrate($root . '/db/migrations');
         echo "migrations applied\n";
         break;
@@ -35,7 +66,7 @@ switch ($command) {
 
     case 'admin:bootstrap':
         $db = $database();
-        $db->migrate($root . '/db/migrations');
+        $bootstrapSchema($db);
         $hash = (string) ($config->get('ADMIN_PASSWORD_HASH') ?? '');
         if ($hash === '') {
             fwrite(STDERR, "ADMIN_PASSWORD_HASH is empty; run bin/console admin:hash first\n");
@@ -98,6 +129,50 @@ switch ($command) {
         }
         break;
 
+    case 'queue:run':
+        // One-shot queue drain for hosts without a persistent worker (alwaysdata Free:
+        // scheduled task every minute, no background processes). Stops before the
+        // host's SIGTERM/SIGKILL window and refuses to overlap with another run.
+        // The advisory lock is session-scoped and held for the whole run.
+        $db = $database();
+        $lock = $db->value("SELECT pg_try_advisory_lock(hashtext('rapord:queue:run'))");
+        if (!$lock) {
+            fwrite(STDERR, "another queue:run is already active\n");
+            exit(0);
+        }
+        $jobs = new Jobs($db);
+        // A previous run may have been SIGKILLed mid-job; free it quickly so the
+        // next minute's task can retry instead of waiting for the 30 min default.
+        $jobs->releaseStale(120);
+        (new Storage((string) $config->get('STORAGE_PATH')))->prepare();
+        $deadline = microtime(true) + max(5, min((int) ($arguments[0] ?? 20), 120));
+        $worker = new Worker(
+            $jobs,
+            new Ingestor(
+                new Library($db),
+                ServiceFactory::extractor($config),
+                ServiceFactory::embeddings($config),
+                (string) $config->get('STORAGE_PATH'),
+            ),
+            static fn (string $line) => print(date('Y-m-d H:i:s') . ' ' . $line . PHP_EOL),
+        );
+        $processed = 0;
+        try {
+            while (microtime(true) < $deadline && $worker->once()) {
+                ++$processed;
+            }
+        } finally {
+            $db->execute("SELECT pg_advisory_unlock(hashtext('rapord:queue:run'))");
+        }
+        echo "processed {$processed} job(s)\n";
+        break;
+
+    case 'schema:bootstrap':
+        // Shared hosting with no CREATE EXTENSION rights (alwaysdata Free): apply the
+        // standalone text-embedding schema instead of the pgvector migrations.
+        $bootstrapSchema($database());
+        break;
+
     case 'documents:list':
         foreach ((new Library($database()))->documents() as $document) {
             printf("%-10s %-3d чанков  %-50s %s\n", $document->status, $document->chunk_count, mb_substr($document->original_name, 0, 50), $document->error ?? '');
@@ -144,15 +219,20 @@ switch ($command) {
         echo 'database: ok (' . $config->get('DATABASE_URL') . ")\n";
         echo 'documents: ' . (new Library($db))->readyDocumentCount() . "\n";
         echo 'chunks: ' . (new Library($db))->librarySize() . "\n";
+        echo 'embeddings: ' . $config->get('EMBEDDING_MODEL') . ' (' . $config->get('EMBEDDING_DIM') . "d)\n";
         echo 'llm: ' . $config->get('LLM_MODEL') . "\n";
-        echo 'ml: ' . $config->get('ML_URL') . "\n";
+        echo 'extractor: ' . $config->get('EXTRACTOR_MODE') . ($config->get('EXTRACTOR_MODE') === 'local' ? ' (PHP)' : ' (' . $config->get('ML_URL') . ')') . "\n";
+        echo 'live updates: ' . $config->get('LIVE_MODE') . "\n";
+        echo 'pgvector column: ' . ($db->hasVectorColumn() ? 'yes' : 'no (PHP cosine search)') . "\n";
         break;
 
     default:
         echo <<<TXT
         rapord console
 
-          migrate                      apply db/migrations
+          migrate                      apply db/migrations (needs pgvector)
+          schema:bootstrap             apply the standalone text-embedding schema (alwaysdata Free)
+          queue:run [seconds]          one-shot queue drain for cron (default 20s)
           admin:hash '<password>'      print Argon2id hash for ADMIN_PASSWORD_HASH
           admin:bootstrap              create/update the single admin from ADMIN_PASSWORD_HASH
           admin:reset-password '<pw>'  set a new admin password

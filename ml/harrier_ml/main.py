@@ -54,6 +54,7 @@ class HealthResponse(BaseModel):
 
 settings = Settings.from_env()
 embedder = HarrierEmbedder(settings)
+PRELOAD = os.getenv("PRELOAD_ON_STARTUP", "true").lower() in {"1", "true", "yes"}
 state: dict = {"status": "loading", "error": None}
 
 
@@ -69,12 +70,14 @@ def _load_model() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    if os.getenv("PRELOAD_ON_STARTUP", "true").lower() in {"1", "true", "yes"}:
+    if PRELOAD:
         thread = threading.Thread(target=_load_model, name="harrier-load", daemon=True)
         thread.start()
         yield
         thread.join(timeout=1)
     else:
+        # Embeddings now come from the API: this service only extracts text.
+        state["status"] = "ok"
         yield
 
 
@@ -88,7 +91,7 @@ def require_token(x_ml_token: str | None = Header(default=None)) -> None:
 
 @app.get("/healthz", response_model=HealthResponse)
 def healthz() -> HealthResponse:
-    loaded = state["status"] == "ok"
+    loaded = embedder.loaded
     return HealthResponse(
         status=state["status"],
         model_loaded=loaded,
@@ -133,8 +136,8 @@ async def extract_endpoint(
 
 @app.post("/embed", response_model=EmbedResponse, dependencies=[Depends(require_token)])
 def embed_endpoint(request: EmbedRequest) -> EmbedResponse:
-    if state["status"] != "ok":
-        raise HTTPException(status_code=503, detail=f"model not ready: {state['status']}")
+    if not embedder.loaded:
+        raise HTTPException(status_code=503, detail="local model disabled; embeddings are served by the API")
     texts = [text for text in request.texts if text.strip()]
     if not texts:
         raise HTTPException(status_code=422, detail="no non-empty texts")
@@ -144,8 +147,8 @@ def embed_endpoint(request: EmbedRequest) -> EmbedResponse:
 
 @app.post("/embed-query", response_model=EmbedResponse, dependencies=[Depends(require_token)])
 def embed_query_endpoint(request: EmbedRequest) -> EmbedResponse:
-    if state["status"] != "ok":
-        raise HTTPException(status_code=503, detail=f"model not ready: {state['status']}")
+    if not embedder.loaded:
+        raise HTTPException(status_code=503, detail="local model disabled; embeddings are served by the API")
     query = request.texts[0].strip()
     if not query:
         raise HTTPException(status_code=422, detail="empty query")

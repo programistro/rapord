@@ -9,9 +9,11 @@ use GuzzleHttp\Psr7\MultipartStream;
 use GuzzleHttp\Psr7\Utils;
 
 /**
- * Client for the Python `ml` service (harrier embeddings + PDF/DOCX extraction).
+ * Client for the Python `ml` service (PDF/DOCX extraction).
+ *
+ * Embeddings are no longer produced here — they come from an embedding API.
  */
-final class MlClient
+final class MlClient implements ExtractorClient
 {
     private Client $http;
 

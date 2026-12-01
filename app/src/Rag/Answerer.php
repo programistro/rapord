@@ -11,7 +11,7 @@ final class Answerer
 {
     public function __construct(
         private readonly Library $library,
-        private readonly MlClient $ml,
+        private readonly EmbeddingClient $embeddings,
         private readonly ChatClient $llm,
         private readonly PromptBuilder $prompts,
         private readonly bool $checkGrounding = true,
@@ -32,7 +32,7 @@ final class Answerer
             throw new \InvalidArgumentException('empty question');
         }
 
-        $embedding = $this->ml->embedQuery($question);
+        $embedding = $this->embeddings->embedQuery($question);
         $found = $this->library->search($embedding, $this->topK, $linkId);
         $relevant = array_values(array_filter($found, fn (FoundChunk $chunk) => $chunk->score >= $this->minScore));
         error_log(sprintf(

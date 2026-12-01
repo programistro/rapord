@@ -5,16 +5,18 @@ declare(strict_types=1);
 namespace Rapord\Rag;
 
 /**
- * Turns an uploaded file into searchable chunks: ml /extract -> ml /embed -> pgvector.
+ * Turns an uploaded file into searchable chunks: extractor -> embedding API -> pgvector.
  *
- * Embedding is done in batches of 8 (~5 s per batch on CPU) so a 200-page PDF takes
- * minutes rather than hours; the document stays `processing` until the last batch lands.
+ * The extractor is either the Python service or the pure-PHP LocalExtractionClient,
+ * depending on what the host allows. Vectors come from the embedding API so the server
+ * never has to load a local model into RAM.
  */
 final class Ingestor
 {
     public function __construct(
         private readonly Library $library,
-        private readonly MlClient $ml,
+        private readonly ExtractorClient $ml,
+        private readonly EmbeddingClient $embeddings,
         private readonly string $storagePath,
     ) {
     }
@@ -50,18 +52,16 @@ final class Ingestor
                 return;
             }
 
+            $vectors = $this->embeddings->embed(array_map(static fn (array $chunk): string => $chunk['text'], $chunks));
             $stored = [];
-            foreach (array_chunk($chunks, 8) as $batch) {
-                $embeddings = $this->ml->embed(array_map(static fn (array $chunk): string => $chunk['text'], $batch), count($batch));
-                foreach ($batch as $offset => $chunk) {
-                    $stored[] = [
-                        'index' => count($stored),
-                        'heading' => $chunk['path'],
-                        'page' => $chunk['page'],
-                        'content' => $chunk['text'],
-                        'embedding' => $embeddings[$offset],
-                    ];
-                }
+            foreach ($chunks as $offset => $chunk) {
+                $stored[] = [
+                    'index' => count($stored),
+                    'heading' => $chunk['path'],
+                    'page' => $chunk['page'],
+                    'content' => $chunk['text'],
+                    'embedding' => $vectors[$offset],
+                ];
             }
 
             $pages = array_values(array_filter(array_map(static fn (array $chunk) => $chunk['page'], $chunks), static fn ($page) => $page !== null));
@@ -70,7 +70,7 @@ final class Ingestor
                 'ocr_used' => $extracted['ocr_used'],
                 'pages' => $pages === [] ? null : max($pages),
             ]);
-        } catch (MlException $exception) {
+        } catch (MlException|EmbeddingException $exception) {
             $this->library->setDocumentStatus($documentId, 'failed', ['error' => $exception->getMessage()]);
             if ($exception->isRetryable()) {
                 throw $exception;

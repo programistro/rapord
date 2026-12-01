@@ -23,9 +23,12 @@ final class Config
             $_ENV = [];
             $env = [];
             $skip = ['argc', 'argv', 'PHP_SELF', 'SCRIPT_NAME', 'SCRIPT_FILENAME', 'PATH_TRANSLATED', 'REQUEST_TIME', 'REQUEST_TIME_FLOAT'];
-            foreach (array_merge($_ENV, $_SERVER) as $key => $value) {
+            // getenv() must be merged explicitly: with variables_order="GPCS" (common
+            // on shared hosting) $_SERVER does NOT contain process environment, so
+            // variables set in the alwaysdata admin panel would be invisible.
+            foreach (array_merge(getenv() ?: [], $_ENV, $_SERVER) as $key => $value) {
                 $key = (string) $key;
-                if (!in_array($key, $skip, true) && !str_starts_with($key, 'argv')) {
+                if (!in_array($key, $skip, true) && !str_starts_with($key, 'argv') && is_scalar($value)) {
                     $env[$key] = (string) $value;
                 }
             }
@@ -37,7 +40,10 @@ final class Config
             $file = dirname($rootPath) . '/.env';
         }
         $loaded = EnvFile::load($file);
-        $env = $loaded + $env;
+        // Explicit process environment (alwaysdata admin panel, `docker -e`, CI)
+        // wins over the .env file. Locally the .env is still the only source,
+        // since start.sh sets no config variables in the environment.
+        $env = $env + $loaded;
 
         $defaults = [
             'APP_ENV' => 'local',
@@ -50,6 +56,21 @@ final class Config
             'ML_URL' => 'http://ml:8000',
             'ML_TASK_TOKEN' => '',
             'ML_TIMEOUT' => '180',
+            // 'python' = HTTP ml service (Docker/Plus); 'local' = pure PHP, no service
+            // (alwaysdata Free, where background processes are forbidden).
+            'EXTRACTOR_MODE' => 'python',
+            'CHUNK_TOKENS' => '400',
+            'CHUNK_OVERLAP_TOKENS' => '80',
+            // 'ws' = WebSocket service; 'poll' = short GET /admin/snapshot requests.
+            // Polling is the safe choice on hosts that kill idle/idling processes.
+            'LIVE_MODE' => 'ws',
+            'SNAPSHOT_INTERVAL_MS' => '5000',
+            'EMBEDDING_URL' => 'https://openrouter.ai/api/v1',
+            'EMBEDDING_API_KEY' => '',
+            'EMBEDDING_MODEL' => 'nvidia/nemotron-3.5-embed-1b:free',
+            'EMBEDDING_DIM' => '640',
+            'EMBEDDING_TIMEOUT' => '60',
+            'EMBEDDING_BATCH' => '64',
             'LLM_PROVIDER' => 'openrouter',
             'LLM_URL' => 'https://openrouter.ai/api/v1',
             'LLM_MODEL' => 'nvidia/nemotron-3.5-lightning:free',

@@ -24,8 +24,9 @@ final class View
             return (string) ob_get_clean();
         })();
 
-        // connect-src must list the WebSocket origin explicitly; default-src 'self' would
-        // block the ws:// connection the admin panel opens for live updates.
+        // Polling (LIVE_MODE=poll) uses same-origin /admin/snapshot and needs no extra
+        // origin. WebSocket mode (Docker/Plus) may sit on another host/port, so its
+        // origin must be listed explicitly or the browser blocks the connection.
         $connectSrc = "'self'";
         $wsUrl = $data['ws_url'] ?? '';
         if (is_string($wsUrl) && $wsUrl !== '') {

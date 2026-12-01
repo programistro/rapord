@@ -5,12 +5,15 @@
 /** @var list<\Rapord\Rag\Document> $ready_documents */
 /** @var array<string, int> $jobs */
 /** @var array<string, mixed> $ml */
+/** @var array<string, mixed> $embeddings */
 /** @var array<string, mixed> $llm */
 /** @var int $chunks */
 /** @var int $ready_count */
 /** @var string $app_url */
 /** @var string|null $new_token */
 /** @var string $ws_url */
+/** @var string $live_mode */
+/** @var int $snapshot_interval_ms */
 use Rapord\Core\Support;
 
 ob_start();
@@ -37,16 +40,16 @@ ob_start();
         <p class="big" data-stat="jobs-pending"><?= (int) ($jobs['pending'] ?? 0) ?></p>
         <p class="muted">в работе: <span data-stat="jobs-reserved"><?= (int) ($jobs['reserved'] ?? 0) ?></span> · с ошибкой: <span data-stat="jobs-failed"><?= (int) ($jobs['failed'] ?? 0) ?></span></p>
     </article>
+    <article class="card stat <?= ($embeddings['status'] ?? '') === 'ok' ? 'ok' : 'warn' ?>">
+        <h3>Эмбеддинги (API)</h3>
+        <p class="big"><?= Support::html((string) ($embeddings['status'] ?? 'unknown')) ?></p>
+        <p class="muted"><?= Support::html((string) ($embeddings['model'] ?? '')) ?> · <?= (int) ($embeddings['dim'] ?? 0) ?>d</p>
+        <p class="muted small"><?= Support::html((string) ($embeddings['detail'] ?? '')) ?></p>
+    </article>
     <article class="card stat <?= ($ml['status'] ?? '') === 'ok' ? 'ok' : 'warn' ?>">
-        <h3>Сервис эмбеддингов</h3>
+        <h3>Извлечение текста</h3>
         <p class="big"><?= Support::html((string) ($ml['status'] ?? 'unknown')) ?></p>
-        <p class="muted">
-            <?php if (($ml['model_loaded'] ?? false)): ?>
-                harrier-oss-v1-270m · <?= (int) ($ml['dim'] ?? 0) ?>d
-            <?php else: ?>
-                <?= Support::html((string) ($ml['detail'] ?? 'модель ещё загружается')) ?>
-            <?php endif; ?>
-        </p>
+        <p class="muted small">PDF · DOCX · OCR</p>
     </article>
     <article class="card stat <?= ($llm['status'] ?? '') === 'ok' ? 'ok' : 'warn' ?>">
         <h3>Модель для ответов</h3>
@@ -188,7 +191,13 @@ ob_start();
         <?php endforeach; ?>
         </tbody>
     </table>
-    <script type="application/json" data-ws-config><?= json_encode(['url' => $ws_url, 'tokenUrl' => '/admin/ws-token'], JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?></script>
+    <script type="application/json" data-ws-config><?= json_encode([
+        'url' => $ws_url,
+        'tokenUrl' => '/admin/ws-token',
+        'mode' => $live_mode,
+        'snapshotUrl' => '/admin/snapshot',
+        'intervalMs' => max(1000, $snapshot_interval_ms),
+    ], JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?></script>
 </section>
 <?php
 $content = (string) ob_get_clean();

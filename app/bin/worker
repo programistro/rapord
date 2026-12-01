@@ -5,23 +5,28 @@ declare(strict_types=1);
 
 use Rapord\Core\Config;
 use Rapord\Core\Database;
+use Rapord\Core\ServiceFactory;
 use Rapord\Jobs\Worker;
 use Rapord\Rag\Ingestor;
 use Rapord\Rag\Jobs;
-use Rapord\Rag\MlClient;
 
 $root = dirname(__DIR__);
 require $root . '/vendor/autoload.php';
 
-$config = Config::fromEnvironment($root, getenv('RAPORD_ENV') ?: null, []);
+// Merge real process env (alwaysdata sets variables in the admin panel); .env wins.
+$config = Config::fromEnvironment($root, getenv('RAPORD_ENV') ?: null, getenv() ?: []);
 date_default_timezone_set($config->get('APP_TIMEZONE', 'UTC'));
 
 $db = Database::fromUrl((string) $config->get('DATABASE_URL'));
 $jobs = new Jobs($db);
-$ml = new MlClient((string) $config->get('ML_URL'), (string) $config->get('ML_TASK_TOKEN'), (float) $config->get('ML_TIMEOUT', '180'));
 $worker = new Worker(
     $jobs,
-    new Ingestor(new \Rapord\Rag\Library($db), $ml, (string) $config->get('STORAGE_PATH')),
+    new Ingestor(
+        new \Rapord\Rag\Library($db),
+        ServiceFactory::extractor($config),
+        ServiceFactory::embeddings($config),
+        (string) $config->get('STORAGE_PATH'),
+    ),
     static fn (string $line) => print(date('Y-m-d H:i:s') . ' ' . $line . PHP_EOL),
     new \Rapord\Rag\Storage((string) $config->get('STORAGE_PATH')),
 );
