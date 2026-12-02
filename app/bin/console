@@ -25,33 +25,44 @@ $arguments = array_slice($argv, 2);
 $database = static fn (): Database => Database::fromUrl((string) $config->get('DATABASE_URL'));
 
 /**
- * Idempotent schema bootstrap. On EXTRACTOR_MODE=local (alwaysdata Free) the
- * standalone text-embedding schema is used; otherwise the normal migrations.
+ * Idempotent schema bootstrap that picks the right schema for this database:
+ * pgvector migrations when the `vector` extension is installed (tick the
+ * pgvector checkbox in alwaysdata), otherwise the standalone text-embedding
+ * schema with exact cosine search in PHP. Decoupled from EXTRACTOR_MODE on
+ * purpose: extraction backend and database capabilities are independent.
  */
-$bootstrapSchema = static function (Database $db) use ($root, $config): void {
-    if ($config->get('EXTRACTOR_MODE') !== 'local') {
-        $db->migrate($root . '/db/migrations');
-        return;
-    }
+$bootstrapSchema = static function (Database $db) use ($root): void {
     $exists = $db->value(
         "SELECT 1 FROM information_schema.tables
           WHERE table_schema = current_schema() AND table_name = 'admins'"
     );
     if ($exists !== null) {
-        echo "alwaysdata schema already applied\n";
+        echo "schema already applied (" . ($db->hasVectorColumn() ? 'pgvector' : 'text embeddings') . ")\n";
+        return;
+    }
+    if ($db->hasVectorExtension()) {
+        $db->migrate($root . '/db/migrations');
+        echo "pgvector schema applied (vector(640) + HNSW)\n";
         return;
     }
     $db->pdo()->exec((string) file_get_contents($root . '/db/alwaysdata_schema.sql'));
-    echo "alwaysdata schema applied (embeddings stored as text, PHP cosine search)\n";
+    echo "text-embedding schema applied (PHP cosine search; pgvector not installed)\n";
 };
 
 switch ($command) {
     case 'migrate':
-        if ($config->get('EXTRACTOR_MODE') === 'local') {
-            fwrite(STDERR, "EXTRACTOR_MODE=local: use schema:bootstrap (text embeddings) instead of migrate\n");
+        // The first migration does `CREATE EXTENSION IF NOT EXISTS vector`: local
+        // Docker (superuser) installs it itself, and on alwaysdata the checkbox
+        // from step 1 makes this a no-op. Only if that fails (e.g. no CREATE
+        // rights) do we point to the text-embedding fallback instead of a raw
+        // PDOException.
+        try {
+            $database()->migrate($root . '/db/migrations');
+        } catch (\PDOException $e) {
+            fwrite(STDERR, 'migrations failed: ' . $e->getMessage() . "\n");
+            fwrite(STDERR, "hint: if pgvector is unavailable, use 'php bin/console schema:bootstrap' instead\n");
             exit(2);
         }
-        $database()->migrate($root . '/db/migrations');
         echo "migrations applied\n";
         break;
 
@@ -168,8 +179,8 @@ switch ($command) {
         break;
 
     case 'schema:bootstrap':
-        // Shared hosting with no CREATE EXTENSION rights (alwaysdata Free): apply the
-        // standalone text-embedding schema instead of the pgvector migrations.
+        // Picks pgvector migrations or the standalone text-embedding fallback
+        // automatically, based on whether the extension is installed.
         $bootstrapSchema($database());
         break;
 
@@ -223,7 +234,8 @@ switch ($command) {
         echo 'llm: ' . $config->get('LLM_MODEL') . "\n";
         echo 'extractor: ' . $config->get('EXTRACTOR_MODE') . ($config->get('EXTRACTOR_MODE') === 'local' ? ' (PHP)' : ' (' . $config->get('ML_URL') . ')') . "\n";
         echo 'live updates: ' . $config->get('LIVE_MODE') . "\n";
-        echo 'pgvector column: ' . ($db->hasVectorColumn() ? 'yes' : 'no (PHP cosine search)') . "\n";
+        echo 'pgvector extension: ' . ($db->hasVectorExtension() ? 'yes' : 'no') . "\n";
+        echo 'embedding column: ' . ($db->hasVectorColumn() ? 'vector(640) + HNSW' : 'text (PHP cosine search)') . "\n";
         break;
 
     default:

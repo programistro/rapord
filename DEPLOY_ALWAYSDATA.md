@@ -15,19 +15,21 @@
 | Было (Docker / Plus) | Стало (alwaysdata Free) |
 | --- | --- |
 | Python-сервис `/extract` (uvicorn) | `EXTRACTOR_MODE=local` — чистый PHP: `smalot/pdfparser` для PDF, `ZipArchive`/встроенный ZIP-ридер для DOCX |
-| `vector(640)` + HNSW (pgvector) | `schema:bootstrap` создаёт колонку `embedding text`; поиск — точный косинус на PHP (`Library::searchBruteForce`) |
+| `vector(640)` + HNSW (pgvector) | **Оставляем**, если отметить `pgvector` при создании БД. Иначе `schema:bootstrap` создаёт `embedding text` + точный косинус на PHP |
 | WebSocket-сервис `rapord-ws` | `LIVE_MODE=poll` — браузер раз в 5 с делает `GET /admin/snapshot` |
 | Постоянный `bin/worker` | `bin/console queue:run 20` в cron раз в минуту |
 
 Локальный `./start.sh` продолжает работать как прежде (режимы по умолчанию
 `EXTRACTOR_MODE=python`, `LIVE_MODE=ws`, pgvector). Переключение — только через `.env`.
 
-> pgvector **не нужен**, но если поддержка alwaysdata включит расширение `vector`
-> в вашей базе — приложение всё равно будет работать: тип колонки определяется
-> автоматически (`Database::hasVectorColumn()`), а не по наличию расширения.
-> Если захотите ускорение, запросите у поддержки включить `vector` **до** первого
-> запуска `schema:bootstrap` и примените обычные миграции (`bin/console migrate`).
-> На 136 чанках разницы нет; PHP-поиск быстрее, чем сеть до БД.
+> pgvector **рекомендуется**: отметьте его галочкой при создании БД, и
+> `schema:bootstrap` применит обычные миграции (`vector(640)` + HNSW). Если галочку
+> не поставить, команда сама создаст text-схему с PHP-поиском — рабочий фолбэк.
+> Выбор делается один раз, автоматически, по наличию расширения; в рантайме тип
+> колонки определяется через `Database::hasVectorColumn()`, так что включить
+> pgvector позже (уже после text-схемы) безопасно: приложение продолжит писать
+> и искать по тексту, пока вы не пересоздадите схему. На 136 чанках разница
+> незаметна, на тысячах — pgvector заметно экономит CPU/RAM.
 
 ---
 
@@ -44,7 +46,15 @@
 2. **Databases → PostgreSQL → Add a database**
    - Запомните имя БД, пользователя и пароль. Хост всегда
      `postgresql-[account].alwaysdata.net`, порт `5432` (порт `5433` — pgBouncer).
-   - Расширения включаются в админке или по запросу в поддержку. Нам **`vector` не нужен**.
+   - Locale оставьте `en_US.UTF-8` (UTF-8 нужен для кириллицы).
+   - В блоке **Extensions** отметьте **только `pgvector`** — больше ничего не нужно.
+     Он даёт `vector(640)` + HNSW-индекс, поиск выполняется силами PostgreSQL,
+     а не в PHP (экономит RAM/CPU на тарифе 256 МБ).
+   - Остальные модули (`pgcrypto`, `pg_trgm`, `hstore`, `citext`, `PostGIS` и т.д.)
+     **не включайте**: `gen_random_uuid()` встроен в ядро PostgreSQL 13+, а типов
+     и индексов из этих расширений приложение не использует.
+   - Если `pgvector` не отметить — ничего не сломается: `schema:bootstrap`
+     создаст схему с `embedding text` и точным косинус-поиском на PHP (см. ниже).
 3. **Environment** (меню аккаунта): выберите PHP 8.3 по умолчанию — его же
    используют cron-задачи.
 4. Включите PHP-расширения, если выключены: `pdo_pgsql`, `mbstring`, `fileinfo`,
@@ -162,18 +172,22 @@ php bin/console admin:hash 'ваш-пароль'
 
 ## 4. Схема БД и администратор
 
-**Важно:** не запускайте `bin/console migrate` — он требует `CREATE EXTENSION vector`
-и упадёт на Free. Вместо него:
+**Важно:** используйте `bin/console schema:bootstrap` — она сама решит, какую
+схему применить, по наличию расширения `vector` (галочка из шага 1). Не вызывайте
+`migrate` вручную: пользователь БД на alwaysdata не имеет прав `CREATE EXTENSION`,
+поэтому без галочки `pgvector` он упадёт с подсказкой использовать `schema:bootstrap`.
+(Локально в Docker `start.sh` вызывает `migrate` — там пользователь superuser и
+первая миграция сама создаёт расширение.)
 
 ```sh
 cd /home/[account]/rapord/app
-php bin/console schema:bootstrap     # создаёт таблицы с embedding text
+php bin/console schema:bootstrap     # pgvector -> миграции; без него -> embedding text
 php bin/console admin:bootstrap      # создаёт/обновляет админа из ADMIN_PASSWORD_HASH
 php bin/console storage:prepare      # каталоги для загрузок
 php bin/console health               # проверка
 ```
 
-Ожидаемый вывод `health`:
+Ожидаемый вывод `health` (если `pgvector` отметили):
 
 ```
 database: ok (postgres://...postgresql-[account].alwaysdata.net:5432/...)
@@ -183,10 +197,12 @@ embeddings: nvidia/nemotron-3.5-embed-1b:free (640d)
 llm: nvidia/nemotron-3.5-lightning:free
 extractor: local (PHP)
 live updates: poll
-pgvector column: no (PHP cosine search)
+pgvector extension: yes
+embedding column: vector(640) + HNSW
 ```
 
-`schema:bootstrap` идемпотентен — повторный запуск безопасен.
+Без галочки последние две строки будут `no` и `text (PHP cosine search)` — это
+тоже рабочий вариант. `schema:bootstrap` идемпотентен — повторный запуск безопасен.
 
 ---
 
@@ -260,8 +276,9 @@ php bin/console documents:list
   один PDF во время разбора (~18 МБ на файл 0,7 МБ).
 - **OCR сканов не работает** (нет Tesseract и нельзя держать сервис).
   Текстовые PDF и DOCX — работают.
-- **Поиск O(N) по чанкам в PHP.** Комфортно до нескольких тысяч чанков.
-  Для больших библиотек нужен pgvector (Plus / запрос в поддержку).
+- **Поиск O(N) по чанкам в PHP** — только если не отметили `pgvector` при
+  создании БД. С отмеченным расширением используется HNSW-индекс в PostgreSQL,
+  и это ограничение не действует. На Free галочка `pgvector` доступна.
 - **Свой домен и фоновые сервисы** — только на Plus и старше. На Free адрес
   вида `[account].alwaysdata.net`.
 - Все модели бесплатные: `nvidia/nemotron-3.5-embed-1b:free` (640d) и

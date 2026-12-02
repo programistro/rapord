@@ -128,11 +128,26 @@ final class Database
     }
 
     /**
-     * Shared hosting (alwaysdata Free) may not allow CREATE EXTENSION vector.
+     * Whether the `vector` extension is installed in this database.
      *
-     * Detect it by the *column type*, not by pg_extension: support can enable the
-     * extension later, but an already-created `embedding text` column would then
-     * make CAST(... AS vector) fail. The column type is the single source of truth.
+     * alwaysdata exposes pgvector as a checkbox when creating the database; this
+     * check decides which schema to create at bootstrap time. Runtime reads and
+     * writes use hasVectorColumn() instead (column type is the source of truth).
+     */
+    public function hasVectorExtension(): bool
+    {
+        try {
+            return $this->value("SELECT 1 FROM pg_extension WHERE extname = 'vector'") !== null;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * Fallback detection for hosts without CREATE EXTENSION rights (or when the
+     * pgvector checkbox was not ticked). Detect by the *column type*, not by
+     * pg_extension: the extension can be enabled later, but an already-created
+     * `embedding text` column would then make CAST(... AS vector) fail.
      */
     public function hasVectorColumn(): bool
     {

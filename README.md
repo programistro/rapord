@@ -87,8 +87,9 @@ PostgreSQL, and a cron task instead of the worker and WebSocket service.
 - `EXTRACTOR_MODE=local` — PDF via `smalot/pdfparser`, DOCX via `ZipArchive` (pure PHP,
   no Python service, no OCR for scans).
 - `LIVE_MODE=poll` — the admin panel polls `/admin/snapshot` instead of WebSockets.
-- `php bin/console schema:bootstrap` — schema with `embedding text` and exact cosine
-  search in PHP (no `CREATE EXTENSION vector` rights needed).
+- `php bin/console schema:bootstrap` — auto-picks the schema: pgvector/HNSW when the
+  `pgvector` extension was ticked when creating the database (available in the
+  alwaysdata admin panel), otherwise `embedding text` + exact cosine search in PHP.
 - `php bin/console queue:run 20` in a **Scheduled task every 1 minute** instead of
   the persistent `bin/worker`.
 

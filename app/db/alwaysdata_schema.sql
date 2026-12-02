@@ -1,15 +1,14 @@
--- alwaysdata / shared hosting: no CREATE EXTENSION rights.
---
--- This is a *standalone* schema for hosts where pgvector cannot be enabled. It is
--- NOT part of the normal migration set run by ./start.sh — apply it manually with:
---   psql "$DATABASE_URL" -f app/db/alwaysdata_schema.sql
+-- Standalone fallback schema: used when the `vector` extension is NOT installed
+-- (e.g. the pgvector checkbox was not ticked in the alwaysdata admin panel).
+-- `bin/console schema:bootstrap` applies this automatically in that case; it is
+-- NOT part of the normal migration set run by ./start.sh.
 --
 -- Differences from 0001_schema.sql + 0002_link_documents.sql:
---   * no `CREATE EXTENSION vector`
+--   * no `CREATE EXTENSION vector` and no HNSW index
 --   * document_chunks.embedding is `text` (a "[0.1,0.2,...]" literal)
---   * no HNSW index (exact cosine search is done in PHP by Library::searchBruteForce)
--- The app auto-detects this at runtime via pg_extension and switches both writes
--- (Library::replaceChunks) and reads (Library::search) to the text path.
+-- The app detects the column type at runtime (Database::hasVectorColumn) and
+-- switches both writes (Library::replaceChunks) and reads (Library::search) to
+-- the text path, so enabling pgvector later is harmless.
 
 CREATE TABLE admins (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
