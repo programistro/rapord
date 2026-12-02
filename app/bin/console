@@ -243,7 +243,7 @@ switch ($command) {
         rapord console
 
           migrate                      apply db/migrations (needs pgvector)
-          schema:bootstrap             apply the standalone text-embedding schema (alwaysdata Free)
+          schema:bootstrap             create schema: pgvector if available, else text embeddings
           queue:run [seconds]          one-shot queue drain for cron (default 20s)
           admin:hash '<password>'      print Argon2id hash for ADMIN_PASSWORD_HASH
           admin:bootstrap              create/update the single admin from ADMIN_PASSWORD_HASH
@@ -255,7 +255,7 @@ switch ($command) {
           documents:retry <id>         requeue a failed document
           documents:reindex [id ...]   requeue ready docs (or all) after an ML change
           queue:stats                  job counts
-          health                       quick connectivity check
+          health                       db stats (run schema:bootstrap first)
 
         TXT;
 }
