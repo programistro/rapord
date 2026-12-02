@@ -40,9 +40,17 @@ final class ServiceFactory
 
     public static function embeddings(Config $config): EmbeddingClient
     {
+        // Config::get() falls back only when the key is absent, not when it is an
+        // empty string. The template ships EMBEDDING_API_KEY= (empty), so resolve
+        // the reuse of LLM_API_KEY explicitly instead of relying on that default.
+        $apiKey = (string) $config->get('EMBEDDING_API_KEY', '');
+        if ($apiKey === '') {
+            $apiKey = (string) $config->get('LLM_API_KEY', '');
+        }
+
         return new OpenAiEmbeddingClient(
             (string) $config->get('EMBEDDING_URL', 'https://openrouter.ai/api/v1'),
-            (string) $config->get('EMBEDDING_API_KEY', $config->get('LLM_API_KEY', '')),
+            $apiKey,
             (string) $config->get('EMBEDDING_MODEL', 'nvidia/nemotron-3.5-embed-1b:free'),
             $config->int('EMBEDDING_DIM', 640),
             (float) $config->get('EMBEDDING_TIMEOUT', '60'),
